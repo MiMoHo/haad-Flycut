@@ -14,6 +14,7 @@
 
 #import "AppController.h"
 #import "ClipboardGenerationPolicy.h"
+#import "FlycutMenuIcon.h"
 #import "SGHotKey.h"
 #import "SGHotKeyCenter.h"
 #import "SRRecorderCell.h"
@@ -111,6 +112,22 @@ static NSString *const FlycutHotkeyRecorderHelp = @"Click or press Space, then t
 -(void)downloadAndCaptureGIFFromURL:(NSURL *)url fromApp:(NSString *)appName withAppBundleURL:(NSString *)bundleURL pasteboardGeneration:(NSInteger)generation;
 // YES while an asynchronously read image may still be added for that clipboard generation.
 -(BOOL)isImageCaptureCurrentForGeneration:(NSInteger)generation;
+-(void)configureStatusItemInteraction;
+-(IBAction)statusItemButtonPressed:(id)sender;
+-(NSEvent *)handleStatusItemMouseDown:(NSEvent *)event;
+-(void)handleStatusItemEvent:(NSEvent *)event;
+-(void)showStatusItemMenu;
+-(void)updateMenuBarIcon;
+-(void)updateClipboardTrackingMenuItem;
+-(void)setClipboardTrackingPaused:(BOOL)paused;
+-(IBAction)toggleClipboardTracking:(id)sender;
+-(void)setupClipboardTrackingMenuItem;
+-(void)refreshMenuIconColorControls;
+-(IBAction)toggleMenuIconCustomColors:(id)sender;
+-(IBAction)setActiveMenuIconColor:(id)sender;
+-(IBAction)setPausedMenuIconColor:(id)sender;
+-(NSBox *)preferencePanelMenuIconColorRowWithFrameMaxY:(int)frameMaxY;
+-(void)buildGeneralPermissionsPreferenceRow;
 @end
 
 @implementation AppController
@@ -133,8 +150,6 @@ static NSString *const FlycutHotkeyRecorderHelp = @"Click or press Space, then t
 		@"displayNum",
 		[NSNumber numberWithInt:40],
 		@"displayLen",
-		[NSNumber numberWithInt:0],
-		@"menuIcon",
 		[NSNumber numberWithFloat:.25],
 		@"bezelAlpha",
 		[NSNumber numberWithBool:NO],
@@ -179,7 +194,6 @@ static NSString *const FlycutHotkeyRecorderHelp = @"Click or press Space, then t
 
 	settingsSyncList = @[@"displayNum",
 						 @"displayLen",
-						 @"menuIcon",
 						 @"bezelAlpha",
 						 @"stickyBezel",
 						 @"wraparoundBezel",
@@ -203,6 +217,8 @@ static NSString *const FlycutHotkeyRecorderHelp = @"Click or press Space, then t
 	searchWindowTableView = nil;
 	searchResults = nil;
 	isSearchWindowDisplayed = NO;
+
+	[FlycutMenuIcon registerColorDefaults:[NSUserDefaults standardUserDefaults]];
 
 	return [super init];
 }
@@ -356,6 +372,7 @@ static const CGFloat FlycutAppearanceRowInset = 8.0;
 
 	[self buildMainHotkeyRestoreDefaultButton];
 	[self buildGeneralRestoreDefaultButtons];
+	[self buildGeneralPermissionsPreferenceRow];
 	[self loadHotkeyRecorderCombos];
 
 	// Initialize the FlycutOperator
@@ -390,9 +407,10 @@ static const CGFloat FlycutAppearanceRowInset = 8.0;
     statusItem = [[[NSStatusBar systemStatusBar]
             statusItemWithLength:NSVariableStatusItemLength] retain];
     [statusItem setHighlightMode:YES];
-    [self switchMenuIconTo: [[NSUserDefaults standardUserDefaults] integerForKey:@"menuIcon"]];
-	[statusItem setMenu:jcMenu];
+	[self setupClipboardTrackingMenuItem];
+	[self updateMenuBarIcon];
     [jcMenu setDelegate:self];
+	[self configureStatusItemInteraction];
     jcMenuBaseItemsCount = [[[[jcMenu itemArray] reverseObjectEnumerator] allObjects] count];
     [statusItem setEnabled:YES];
 
@@ -442,27 +460,10 @@ static const CGFloat FlycutAppearanceRowInset = 8.0;
 
 -(void)menuWillOpen:(NSMenu *)menu
 {
-    NSEvent *event = [NSApp currentEvent];
-    if([event modifierFlags] & NSEventModifierFlagOption) {
-        [menu cancelTracking];
-        bool disableStore = [self toggleMenuIconDisabled];
-        // Captures still in flight belong to the previous epoch and are discarded,
-        // even when capture is resumed before they finish.
-        clipboardCaptureEpoch += 1;
-        if (!disableStore)
-        {
-            // Update the pbCount so we don't enable and have it immediately copy the thing the user was trying to avoid.
-            // Code copied from pollPB, which is disabled at this point, so the "should be okay" should still be okay.
-
-            // Reload pbCount with the current changeCount
-            // Probably poor coding technique, but pollPB should be the only thing messing with pbCount, so it should be okay
-            [pbCount release];
-            pbCount = [[NSNumber numberWithInt:[jcPasteboard changeCount]] retain];
-        }
-        [flycutOperator setDisableStoreTo:disableStore];
-    }
-    // Note: Removed the search box activation code. The search box in the menu is for manual use only.
-    // Users should use the dedicated search window (cmd-shift-s) for keyboard-driven search.
+    (void)menu;
+    [self updateClipboardTrackingMenuItem];
+    // Option-click is handled before AppKit starts tracking the menu (pause/resume goes
+    // through -setClipboardTrackingPaused:, which also advances the capture epoch).
 }
 
 -(void)menuDidClose:(NSMenu *)menu
@@ -470,25 +471,400 @@ static const CGFloat FlycutAppearanceRowInset = 8.0;
     // Menu closed - no special handling needed now that we removed search box activation
 }
 
--(bool)toggleMenuIconDisabled
+-(void)configureStatusItemInteraction
 {
-    // Toggles the "disabled" look of the menu icon.  Returns if the icon looks disabled or not, allowing the caller to decide if anything is actually being disabled or if they just wanted the icon to be a status display.
-    if (nil == statusItemText)
-    {
-        statusItemText = statusItem.button.title;
-        statusItemImage = statusItem.button.image;
-        statusItem.button.title = @"";
-        statusItem.button.image = [NSImage imageNamed:@"com.generalarcade.flycut.xout.16.png"];
-        return true;
+    NSStatusBarButton *button = [statusItem button];
+    [statusItem setMenu:nil];
+    [button setTarget:self];
+    [button setAction:@selector(statusItemButtonPressed:)];
+    [button sendActionOn:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)];
+
+    if (statusItemMouseDownMonitor != nil) {
+        [NSEvent removeMonitor:statusItemMouseDownMonitor];
+        [statusItemMouseDownMonitor release];
+        statusItemMouseDownMonitor = nil;
     }
-    else
-    {
-        statusItem.button.title = statusItemText;
-        statusItem.button.image = statusItemImage;
-        statusItemText = nil;
-        statusItemImage = nil;
+
+    __weak AppController *weakSelf = self;
+    statusItemMouseDownMonitor = [[NSEvent
+        addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
+        handler:^NSEvent *(NSEvent *event) {
+            AppController *controller = weakSelf;
+            if (controller == nil)
+                return event;
+            return [controller handleStatusItemMouseDown:event];
+        }] retain];
+}
+
+-(IBAction)statusItemButtonPressed:(id)sender
+{
+    (void)sender;
+    [self showStatusItemMenu];
+}
+
+-(NSEvent *)handleStatusItemMouseDown:(NSEvent *)event
+{
+    NSStatusBarButton *button = [statusItem button];
+    if (button == nil || [event window] != [button window])
+        return event;
+
+    NSPoint location = [button convertPoint:[event locationInWindow] fromView:nil];
+    if (!NSPointInRect(location, [button bounds]))
+        return event;
+
+    [self handleStatusItemEvent:event];
+    return nil;
+}
+
+-(void)handleStatusItemEvent:(NSEvent *)event
+{
+    NSEventType type = [event type];
+    BOOL isMouseDown = event != nil &&
+        (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown);
+    NSEventModifierFlags eventModifiers = [event modifierFlags];
+    CGEventFlags liveModifiers = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+    BOOL optionKeyIsDown = (eventModifiers & NSEventModifierFlagOption) != 0 ||
+        (liveModifiers & kCGEventFlagMaskAlternate) != 0;
+
+    if (isMouseDown && optionKeyIsDown) {
+        [self toggleClipboardTracking:nil];
+        return;
     }
-    return false;
+
+    [self showStatusItemMenu];
+}
+
+-(void)showStatusItemMenu
+{
+    if (statusItem == nil || jcMenu == nil)
+        return;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [statusItem popUpStatusItemMenu:jcMenu];
+#pragma clang diagnostic pop
+}
+
+-(void)updateMenuBarIcon
+{
+    BOOL paused = [flycutOperator storeDisabled];
+    NSColor *tintColor = [FlycutMenuIcon tintColorForPaused:paused
+                                               userDefaults:[NSUserDefaults standardUserDefaults]];
+    statusItem.button.title = @"";
+    statusItem.button.image = [FlycutMenuIcon imageForPaused:paused tintColor:tintColor];
+    statusItem.button.contentTintColor = nil;
+    statusItem.button.toolTip = paused ? @"Flycut – Clipboard Tracking Paused" : @"Flycut – Clipboard Tracking Active";
+    statusItem.button.accessibilityLabel = paused ? @"Flycut, clipboard tracking paused" : @"Flycut, clipboard tracking active";
+}
+
+-(void)updateClipboardTrackingMenuItem
+{
+    BOOL paused = [flycutOperator storeDisabled];
+    [clipboardTrackingMenuItem setTitle:paused ? @"Resume Clipboard Tracking" : @"Pause Clipboard Tracking"];
+}
+
+-(void)setClipboardTrackingPaused:(BOOL)paused
+{
+    BOOL wasPaused = [flycutOperator storeDisabled];
+    [flycutOperator setDisableStoreTo:paused];
+
+    // Captures still in flight belong to the previous epoch and are discarded,
+    // even when capture is resumed before they finish.
+    if (wasPaused != paused)
+        clipboardCaptureEpoch += 1;
+
+    // Ignore clipboard changes made intentionally while tracking was paused.
+    if (wasPaused && !paused) {
+        [pbCount release];
+        pbCount = [[NSNumber numberWithInt:[jcPasteboard changeCount]] retain];
+    }
+
+    [self updateMenuBarIcon];
+    [self updateClipboardTrackingMenuItem];
+}
+
+-(IBAction)toggleClipboardTracking:(id)sender
+{
+    (void)sender;
+    [self setClipboardTrackingPaused:![flycutOperator storeDisabled]];
+}
+
+-(void)setupClipboardTrackingMenuItem
+{
+    clipboardTrackingMenuItem = [[NSMenuItem alloc] initWithTitle:@"Pause Clipboard Tracking"
+                                                            action:@selector(toggleClipboardTracking:)
+                                                     keyEquivalent:@""];
+    [clipboardTrackingMenuItem setTarget:self];
+
+    NSInteger insertionIndex = [jcMenu indexOfItemWithTarget:self andAction:@selector(showPreferencePanel:)];
+    if (insertionIndex < 0)
+        insertionIndex = [jcMenu numberOfItems];
+    [jcMenu insertItem:clipboardTrackingMenuItem atIndex:insertionIndex];
+    [self updateClipboardTrackingMenuItem];
+}
+
+-(void)refreshMenuIconColorControls
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL enabled = [defaults boolForKey:FlycutMenuIconCustomColorsEnabledKey];
+    NSColor *activeColor = [FlycutMenuIcon configuredColorForPaused:NO userDefaults:defaults];
+    NSColor *pausedColor = [FlycutMenuIcon configuredColorForPaused:YES userDefaults:defaults];
+
+    [menuIconCustomColorsCheckbox setState:enabled ? NSControlStateValueOn : NSControlStateValueOff];
+    [menuIconActiveColorWell setColor:activeColor];
+    [menuIconPausedColorWell setColor:pausedColor];
+    [menuIconActiveColorWell setEnabled:enabled];
+    [menuIconPausedColorWell setEnabled:enabled];
+    [menuIconActivePreview setContentTintColor:enabled ? activeColor : nil];
+    [menuIconPausedPreview setContentTintColor:enabled ? pausedColor : nil];
+}
+
+-(IBAction)toggleMenuIconCustomColors:(id)sender
+{
+    BOOL enabled = [sender state] == NSControlStateValueOn;
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:FlycutMenuIconCustomColorsEnabledKey];
+    [self refreshMenuIconColorControls];
+    [self updateMenuBarIcon];
+}
+
+-(IBAction)setActiveMenuIconColor:(id)sender
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [FlycutMenuIcon setTintColor:[sender color] forPaused:NO userDefaults:defaults];
+    [self refreshMenuIconColorControls];
+    [self updateMenuBarIcon];
+}
+
+-(IBAction)setPausedMenuIconColor:(id)sender
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [FlycutMenuIcon setTintColor:[sender color] forPaused:YES userDefaults:defaults];
+    [self refreshMenuIconColorControls];
+    [self updateMenuBarIcon];
+}
+
+-(NSBox *)preferencePanelMenuIconColorRowWithFrameMaxY:(int)frameMaxY
+{
+    // Two lines at the pitch of the checkbox rows above: the checkbox, then
+    // its colour options ("Active" and "Paused", each with its colour well
+    // and a preview of the icon). The options start where the checkbox's
+    // title starts, like the sub-options under "Don't save passwords" on
+    // General, so the row is as wide as its content and leaves the window's
+    // width to the other panes. Every control is exactly as high as the
+    // checkbox and centred on its line: the colour wells use the mini control
+    // size (16 pt) and the state labels take the font and title colour of the
+    // checkbox itself. The hint below the options is made like the other row
+    // labels of this pane (same label factory, so the same font and colour)
+    // and starts where the options start, at the checkbox's title: it says
+    // what the checkbox does.
+    NSRect panelFrame = [appearancePanel frame];
+    const CGFloat linePitch = 35.0;  // a checkbox row's: 40 pt high, 5 pt over the one above
+    const int height = 56 + (int)linePitch;
+    NSBox *row = [[[NSBox alloc] initWithFrame:NSMakeRect(0, frameMaxY - height + 5,
+                                                          panelFrame.size.width - 10, height)] autorelease];
+    [row setTitlePosition:NSNoTitle];
+    [row setTransparent:YES];
+
+    CGFloat contentWidth = [[row contentView] bounds].size.width;
+    const CGFloat rowLabelX = FlycutAppearanceRowInset;  // where every row label of this pane starts
+    const CGFloat optionsMidY = 32.5;  // where a checkbox row has its line: 4 pt + half of 25
+    const CGFloat checkboxMidY = optionsMidY + linePitch;
+    const NSSize wellSize = NSMakeSize(32.0, 16.0);  // NSColorWell at NSControlSizeMini
+    const CGFloat previewSide = 16.0;                // the menu bar icon's own size
+
+    menuIconCustomColorsCheckbox = [[NSButton alloc] initWithFrame:NSZeroRect];
+    [menuIconCustomColorsCheckbox setButtonType:NSButtonTypeSwitch];
+    [menuIconCustomColorsCheckbox setTitle:@"Use custom menu bar icon colors"];
+    NSFont *checkboxFont = [menuIconCustomColorsCheckbox font];
+    NSColor *checkboxTitleColor = [[menuIconCustomColorsCheckbox attributedTitle] attribute:NSForegroundColorAttributeName
+                                                                                    atIndex:0
+                                                                             effectiveRange:NULL];
+    if (checkboxTitleColor == nil)
+        checkboxTitleColor = [NSColor controlTextColor];  // NSButtonCell's title colour
+
+    NSSize checkboxSize = [menuIconCustomColorsCheckbox fittingSize];
+    [menuIconCustomColorsCheckbox setFrame:NSMakeRect(rowLabelX, checkboxMidY - checkboxSize.height / 2.0,
+                                                      ceil(checkboxSize.width), checkboxSize.height)];
+    [menuIconCustomColorsCheckbox setIdentifier:@"menuIconCustomColorsCheckbox"];
+    [menuIconCustomColorsCheckbox setTarget:self];
+    [menuIconCustomColorsCheckbox setAction:@selector(toggleMenuIconCustomColors:)];
+    [row addSubview:menuIconCustomColorsCheckbox];
+    CGFloat titleX = rowLabelX + NSMinX([[menuIconCustomColorsCheckbox cell] titleRectForBounds:[menuIconCustomColorsCheckbox bounds]]);
+
+    NSTextField *activeLabel = [NSTextField labelWithString:@"Active"];
+    NSTextField *pausedLabel = [NSTextField labelWithString:@"Paused"];
+    for (NSTextField *label in @[activeLabel, pausedLabel]) {
+        [label setFont:checkboxFont];
+        [label setTextColor:checkboxTitleColor];
+    }
+    NSSize activeLabelSize = [activeLabel fittingSize];
+    NSSize pausedLabelSize = [pausedLabel fittingSize];
+
+    // The label's text starts at its alignment rect, 2 pt into its frame.
+    // Each well follows 8 pt after its label's text, the gap between a label
+    // and its control on General; its preview 4 pt after the well, and the
+    // second pair 16 pt after the first, as between the number fields there.
+    [activeLabel setFrame:NSMakeRect(0, optionsMidY - ceil(activeLabelSize.height) / 2.0,
+                                     ceil(activeLabelSize.width), ceil(activeLabelSize.height))];
+    CGFloat labelInset = NSMinX([activeLabel alignmentRectForFrame:[activeLabel frame]]) - NSMinX([activeLabel frame]);
+    CGFloat activeLabelX = titleX - labelInset;
+    CGFloat activeColorWellX = NSMaxX([activeLabel alignmentRectForFrame:NSMakeRect(activeLabelX, 0, ceil(activeLabelSize.width),
+                                                                                    ceil(activeLabelSize.height))]) + 8.0;
+    CGFloat activePreviewX = activeColorWellX + wellSize.width + 4.0;
+    CGFloat pausedLabelX = activePreviewX + previewSide + 16.0 - labelInset;
+    CGFloat pausedColorWellX = NSMaxX([pausedLabel alignmentRectForFrame:NSMakeRect(pausedLabelX, 0, ceil(pausedLabelSize.width),
+                                                                                    ceil(pausedLabelSize.height))]) + 8.0;
+    CGFloat pausedPreviewX = pausedColorWellX + wellSize.width + 4.0;
+
+    [activeLabel setFrameOrigin:NSMakePoint(activeLabelX, NSMinY([activeLabel frame]))];
+    [row addSubview:activeLabel];
+    menuIconActiveColorWell = [[NSColorWell alloc] initWithFrame:NSMakeRect(activeColorWellX, optionsMidY - wellSize.height / 2.0,
+                                                                           wellSize.width, wellSize.height)];
+    [menuIconActiveColorWell setColorWellStyle:NSColorWellStyleMinimal];
+    [menuIconActiveColorWell setControlSize:NSControlSizeMini];
+    [menuIconActiveColorWell setContinuous:YES];
+    [menuIconActiveColorWell setIdentifier:@"menuIconActiveColorWell"];
+    [menuIconActiveColorWell setAccessibilityLabel:@"Active menu bar icon color"];
+    [menuIconActiveColorWell setTarget:self];
+    [menuIconActiveColorWell setAction:@selector(setActiveMenuIconColor:)];
+    [row addSubview:menuIconActiveColorWell];
+
+    [pausedLabel setFrame:NSMakeRect(pausedLabelX, optionsMidY - ceil(pausedLabelSize.height) / 2.0,
+                                     ceil(pausedLabelSize.width), ceil(pausedLabelSize.height))];
+    [row addSubview:pausedLabel];
+    menuIconPausedColorWell = [[NSColorWell alloc] initWithFrame:NSMakeRect(pausedColorWellX, optionsMidY - wellSize.height / 2.0,
+                                                                           wellSize.width, wellSize.height)];
+    [menuIconPausedColorWell setColorWellStyle:NSColorWellStyleMinimal];
+    [menuIconPausedColorWell setControlSize:NSControlSizeMini];
+    [menuIconPausedColorWell setContinuous:YES];
+    [menuIconPausedColorWell setIdentifier:@"menuIconPausedColorWell"];
+    [menuIconPausedColorWell setAccessibilityLabel:@"Paused menu bar icon color"];
+    [menuIconPausedColorWell setTarget:self];
+    [menuIconPausedColorWell setAction:@selector(setPausedMenuIconColor:)];
+    [row addSubview:menuIconPausedColorWell];
+
+    menuIconActivePreview = [[NSImageView alloc] initWithFrame:NSMakeRect(activePreviewX, optionsMidY - previewSide / 2.0,
+                                                                         previewSide, previewSide)];
+    [menuIconActivePreview setImage:[FlycutMenuIcon imageForPaused:NO]];
+    [menuIconActivePreview setImageScaling:NSImageScaleProportionallyUpOrDown];
+    [menuIconActivePreview setIdentifier:@"menuIconActivePreview"];
+    [menuIconActivePreview setAccessibilityLabel:@"Active menu bar icon preview"];
+    [row addSubview:menuIconActivePreview];
+
+    menuIconPausedPreview = [[NSImageView alloc] initWithFrame:NSMakeRect(pausedPreviewX, optionsMidY - previewSide / 2.0,
+                                                                         previewSide, previewSide)];
+    [menuIconPausedPreview setImage:[FlycutMenuIcon imageForPaused:YES]];
+    [menuIconPausedPreview setImageScaling:NSImageScaleProportionallyUpOrDown];
+    [menuIconPausedPreview setIdentifier:@"menuIconPausedPreview"];
+    [menuIconPausedPreview setAccessibilityLabel:@"Paused menu bar icon preview"];
+    [row addSubview:menuIconPausedPreview];
+
+    NSTextField *automaticLabel = [self preferencePanelSliderLabelForText:@"Off uses the automatic macOS color."
+                                                                  aligned:NSTextAlignmentNatural
+                                                                 andFrame:NSZeroRect];
+    NSSize automaticSize = [[automaticLabel cell] cellSizeForBounds:NSMakeRect(0, 0, CGFLOAT_MAX, CGFLOAT_MAX)];
+    [automaticLabel setFrame:NSMakeRect(0, 4, ceil(automaticSize.width), ceil(automaticSize.height))];
+    CGFloat automaticX = titleX - (NSMinX([automaticLabel alignmentRectForFrame:[automaticLabel frame]]) - NSMinX([automaticLabel frame]));
+    [automaticLabel setFrame:NSMakeRect(automaticX, 4, MIN(ceil(automaticSize.width), contentWidth - automaticX - FlycutAppearanceRowInset),
+                                        ceil(automaticSize.height))];
+    [row addSubview:automaticLabel];
+    [automaticLabel release];
+
+    [self refreshMenuIconColorControls];
+    return row;
+}
+
+// Makes the General pane taller by grow points at its bottom. The tab view is
+// as tall as the tallest pane, and the General box is tied to it on every
+// side; the other panes keep their height at its bottom. UKPrefsPanel fits the
+// window to the box when the pane changes; if it already fitted the window to
+// this pane, the window follows now.
+-(void)growGeneralPaneBy:(CGFloat)grow
+{
+	NSView *pane = [savingSectionLabel superview];
+	NSBox *box = (NSBox *)[pane superview];
+	NSView *item = [box superview];
+	NSTabView *tabs = (NSTabView *)[item superview];
+	if (![tabs isKindOfClass:[NSTabView class]]) {
+		tabs = nil;
+		for (NSView *view in [[prefsPanel contentView] subviews])
+			if ([view isKindOfClass:[NSTabView class]])
+				for (NSTabViewItem *tab in [(NSTabView *)view tabViewItems])
+					if ([tab view] == item)
+						tabs = (NSTabView *)view;
+	}
+	if (grow <= 0 || ![box isKindOfClass:[NSBox class]] || item == nil || tabs == nil)
+		return;
+	CGFloat boxHeight = NSHeight([box frame]);
+	[tabs setFrameSize:NSMakeSize(NSWidth([tabs frame]), NSHeight([tabs frame]) + grow)];
+	// A pane that is not shown gets the tab view's size when it is selected.
+	if ([item superview] != tabs)
+		[item setFrameSize:NSMakeSize(NSWidth([item frame]), NSHeight([item frame]) + grow)];
+	[item layoutSubtreeIfNeeded];
+	NSWindow *window = [pane window];
+	if (window != nil && NSHeight([[window contentView] frame]) == boxHeight) {
+		NSRect windowFrame = [window frame];
+		windowFrame.origin.y -= grow;
+		windowFrame.size.height += grow;
+		[window setFrame:windowFrame display:NO];
+	}
+}
+
+// The row ends the General pane, below everything the NIB and the builders
+// before it put there; -awakeFromNib builds it after them. It is placed from
+// the pane as laid out, so rows that a newer XIB adds above it cannot run
+// into it, and the pane grows when it would not fit.
+-(void)buildGeneralPermissionsPreferenceRow
+{
+    // The existing General outlet anchors this row without changing the NIB.
+    NSView *generalContent = [savingSectionLabel superview];
+    if (generalContent == nil)
+        return;
+    for (NSView *view in [generalContent subviews]) {
+        if ([[view identifier] isEqualToString:@"accessibilityPermissionsRow"])
+            return;
+    }
+
+    // The XIB holds the pane's controls 16 pt from its left and right edges
+    // (leading and trailing constraints, which place alignment rects); the
+    // button's bezel and the separator line up with them.
+    const CGFloat margin = 16;
+    NSView *row = [[[NSView alloc] initWithFrame:NSMakeRect(
+        margin, 8, NSWidth([generalContent bounds]) - 2 * margin, 38)] autorelease];
+    [row setIdentifier:@"accessibilityPermissionsRow"];
+    [row setAutoresizingMask:NSViewWidthSizable | NSViewMaxYMargin];
+
+    NSBox *separator = [[[NSBox alloc] initWithFrame:NSMakeRect(
+        0, 34, NSWidth([row bounds]), 4)] autorelease];
+    [separator setBoxType:NSBoxSeparator];
+    [separator setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+    [row addSubview:separator];
+
+    NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(0, 0, 250, 32)] autorelease];
+    [button setTitle:@"Check Accessibility Permissions"];
+    [button setButtonType:NSButtonTypeMomentaryPushIn];
+    [button setBezelStyle:NSBezelStyleRounded];
+    [button setFrameOrigin:NSMakePoint(NSMinX([button frame]) - NSMinX([button alignmentRectForFrame:[button frame]]), 0)];
+    [button setTarget:self];
+    [button setAction:@selector(recheckAccessibility:)];
+    [row addSubview:button];
+    [generalContent addSubview:row];
+
+    // The separator one section gap (16 pt) below the lowest control shown,
+    // read once the pane is laid out: views placed by constraints sit at the
+    // pane's origin until then. The row's bottom stays 8 pt above the pane's;
+    // the pane grows by what is missing.
+    [generalContent layoutSubtreeIfNeeded];
+    CGFloat lowest = NSHeight([generalContent bounds]);
+    for (NSView *view in [generalContent subviews])
+        if (view != row && ![view isHidden])
+            lowest = MIN(lowest, NSMinY([view alignmentRectForFrame:[view frame]]));
+    CGFloat y = lowest - 16 - NSMaxY([separator alignmentRectForFrame:[separator frame]]);
+    if (y < 8) {
+        [self growGeneralPaneBy:8 - y];
+        y = 8;
+    }
+    [row setFrameOrigin:NSMakePoint(NSMinX([row frame]), y)];
 }
 
 - (void)reopenMenu
@@ -563,27 +939,9 @@ static const CGFloat FlycutAppearanceRowInset = 8.0;
     [bezel setDelegate:self];
 }
 
--(IBAction) switchMenuIcon:(id)sender
-{
-    [self switchMenuIconTo: [sender indexOfSelectedItem]];
-}
 
--(void) switchMenuIconTo:(int)number
-{
-    if (number == 1 ) {
-        statusItem.button.title = @"";
-        statusItem.button.image = [NSImage imageNamed:@"com.generalarcade.flycut.black.16.png"];
-    } else if (number == 2 ) {
-        statusItem.button.image = nil;
-        statusItem.button.title = [NSString stringWithFormat:@"%C",0x2704];
-    } else if ( number == 3 ) {
-        statusItem.button.image = nil;
-        statusItem.button.title = [NSString stringWithFormat:@"%C",0x2702];
-    } else {
-        statusItem.button.title = @"";
-        statusItem.button.image = [NSImage imageNamed:@"com.generalarcade.flycut.16.png"];
-    }
-}
+
+
 
 -(NSDictionary*) checkPreferencesChanges:(NSDictionary*)changes
 {
@@ -1327,6 +1685,13 @@ static BOOL FlycutKeyComboIsRegistered(KeyCombo current, NSString *key)
 
 -(void) buildAppearancesPreferencePanel
 {
+	if (menuIconCustomColorsCheckbox != nil)
+		return;
+
+	NSRect expandedPanelFrame = [appearancePanel frame];
+	expandedPanelFrame.size.height += 70;
+	[appearancePanel setFrame:expandedPanelFrame];
+
 	NSRect screenFrame = [[NSScreen mainScreen] frame];
 
 	int nextYMax = -1;
@@ -1366,18 +1731,6 @@ static BOOL FlycutKeyComboIsRegistered(KeyCombo current, NSString *key)
 	[appearancePanel addSubview:row];
 	nextYMax = row.frame.origin.y;
 
-	row = [self preferencePanelPopUpRowForText:@"Menu item icon"
-										 items:[NSArray arrayWithObjects:
-												@"Flycut icon",
-												@"Black Flycut icon",
-												@"White scissors",
-												@"Black scissors",nil]
-									 frameMaxY:nextYMax
-									   binding:@"menuIcon"
-										action:@selector(switchMenuIcon:)];
-	[appearancePanel addSubview:row];
-	nextYMax = row.frame.origin.y;
-
 	// Add search hotkey recorder - moved up for better visibility
 	row = [self preferencePanelHotkeyRowForText:@"Search clipboard hotkey:" recorder:&searchRecorder frameMaxY:nextYMax];
 	[appearancePanel addSubview:row];
@@ -1411,23 +1764,43 @@ static BOOL FlycutKeyComboIsRegistered(KeyCombo current, NSString *key)
     [appearancePanel addSubview:row];
     nextYMax = row.frame.origin.y;
 
-    // Add Accessibility Check button
-    NSRect panelFrame = [appearancePanel frame];
-    int height = 40;
-    NSBox *accessibilityRow = [[NSBox alloc] initWithFrame:NSMakeRect(0, nextYMax - height + 5, panelFrame.size.width - 10, height)];
-    [accessibilityRow setTitlePosition:NSNoTitle];
-    [accessibilityRow setTransparent:YES];
+    row = [self preferencePanelMenuIconColorRowWithFrameMaxY:nextYMax];
+    [appearancePanel addSubview:row];
+    nextYMax = row.frame.origin.y;
     
-    NSButton *accessibilityButton = [[NSButton alloc] initWithFrame:NSMakeRect(8, 4, 250, 25)];
-    [accessibilityButton setTitle:@"Check Accessibility Permissions"];
-    [accessibilityButton setButtonType:NSButtonTypeMomentaryPushIn];
-    [accessibilityButton setBezelStyle:NSBezelStyleRounded];
-    [accessibilityButton setTarget:self];
-    [accessibilityButton setAction:@selector(recheckAccessibility:)];
-    
-    [accessibilityRow addSubview:accessibilityButton];
-    [appearancePanel addSubview:accessibilityRow];
-    nextYMax = accessibilityRow.frame.origin.y;
+    // Size against the NSBox content view, not its outer frame. AppKit gives
+    // NSBox a smaller inset content area; using the outer height placed the
+    // final row at a negative y-coordinate and clipped its button.
+    NSView *panelContentView = [appearancePanel contentView];
+    NSArray *appearanceRows = [[panelContentView subviews] copy];
+    NSRect rowUnion = NSZeroRect;
+    BOOL hasRows = NO;
+    for (NSView *appearanceRow in appearanceRows) {
+        rowUnion = hasRows ? NSUnionRect(rowUnion, [appearanceRow frame]) : [appearanceRow frame];
+        hasRows = YES;
+    }
+    if (hasRows) {
+        const CGFloat panelVerticalPadding = 8.0;
+        NSRect contentBounds = [panelContentView bounds];
+        CGFloat requiredContentHeight = NSHeight(rowUnion) + (2.0 * panelVerticalPadding);
+        CGFloat heightDelta = requiredContentHeight - NSHeight(contentBounds);
+        if (heightDelta > 0.0) {
+            NSRect resizedPanelFrame = [appearancePanel frame];
+            resizedPanelFrame.size.height += heightDelta;
+            [appearancePanel setFrame:resizedPanelFrame];
+            contentBounds = [panelContentView bounds];
+        }
+
+        CGFloat rowOffset = NSMaxY(contentBounds) - panelVerticalPadding - NSMaxY(rowUnion);
+        for (NSView *appearanceRow in appearanceRows) {
+            NSRect rowFrame = [appearanceRow frame];
+            rowFrame.origin.y += rowOffset;
+            [appearanceRow setFrame:rowFrame];
+        }
+    }
+    [appearanceRows release];
+
+    (void)nextYMax;
     
 }
 
@@ -1775,6 +2148,8 @@ static BOOL FlycutKeyComboIsRegistered(KeyCombo current, NSString *key)
             currRunningApp = currApp;
 
     if ( type != nil ) {
+        // Reading remote clipboard data can block. Keep it off the main thread;
+        // transfer activity must not change the user's explicit paused state.
         dispatch_async(clipboardReadQueue, ^{
             NSString *contents = [jcPasteboard stringForType:type];
             BOOL contentShouldBeSkipped = contents == nil;
@@ -3015,6 +3390,18 @@ didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
 }
 
 - (void) dealloc {
+	if (statusItemMouseDownMonitor != nil) {
+		[NSEvent removeMonitor:statusItemMouseDownMonitor];
+		[statusItemMouseDownMonitor release];
+		statusItemMouseDownMonitor = nil;
+	}
+	[clipboardTrackingMenuItem release];
+	[menuIconCustomColorsCheckbox release];
+	[menuIconActiveColorWell release];
+	[menuIconPausedColorWell release];
+	[menuIconActivePreview release];
+	[menuIconPausedPreview release];
+
 	[bezel release];
 	[srTransformer release];
 	[searchRecorder release];
