@@ -640,7 +640,12 @@
             return NO;
     }
 
-    [imgStore saveImageData:imageData forHash:hash extension:[FlycutImageStore fileExtensionForType:imageType]];
+    // With Save: Never the bytes stay in memory only, so no image contents reach the disk.
+    NSString *extension = [FlycutImageStore fileExtensionForType:imageType];
+    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"savePreference"] >= 1)
+        [imgStore saveImageData:imageData forHash:hash extension:extension];
+    else
+        [imgStore saveMemoryOnlyImageData:imageData forHash:hash extension:extension];
 
     NSSize pixelSize = NSZeroSize;
     NSImage *tempImage = [[NSImage alloc] initWithData:imageData];
@@ -1327,6 +1332,17 @@
 	[store clearModifiedSinceLastSaveStore];
 }
 
+// Saved history must be able to restore its images after a relaunch, including
+// images captured while Save: Never kept them in memory only.
+- (void)persistMemoryOnlyImagesOfStore:(FlycutStore *)store {
+    for ( int i = 0 ; i < [store jcListCount] ; i++ )
+    {
+        FlycutClipping *clipping = [store clippingAtPosition:i];
+        if ([clipping isImageClipping])
+            [[FlycutImageStore sharedStore] persistMemoryOnlyImageForHash:[clipping imageHash]];
+    }
+}
+
 -(void) saveEngine {
 	// While the favorites store is swapped in, clippingStore IS favoritesStore and the main
 	// store is held in stashedStore, so persist the main store from wherever it currently
@@ -1355,6 +1371,10 @@
 
 	[saveTarget performSelector:saveSelector withObject:saveDict];
 
+    // Persist the main store from wherever it currently is (see above), so its
+    // memory-only images are written too while the favorites store is swapped in.
+    [self persistMemoryOnlyImagesOfStore:mainStore];
+    [self persistMemoryOnlyImagesOfStore:favoritesStore];
     [self saveStore:mainStore toKey:@"jcList" onDict:saveDict];
     [self saveStore:favoritesStore toKey:@"favoritesList" onDict:saveDict];
 
@@ -1371,7 +1391,10 @@
         [[NSUserDefaults standardUserDefaults] setValue:[NSDictionary dictionary] forKey:@"store"];
         DLog(@"Saving preferences on exit");
         [[NSUserDefaults standardUserDefaults] synchronize];
+        // Nothing refers to stored images any more; do not leave their contents on disk.
+        [[FlycutImageStore sharedStore] removeAllImages];
     }
+    [[FlycutImageStore sharedStore] removeEphemeralFiles];
 }
 
 -(NSArray *) previousIndexes:(int)howMany containing:(NSString*)search // This method is in newest-first order.
