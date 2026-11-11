@@ -5,6 +5,7 @@ from PasteNativeTestSupport import build_fixture, run_fixture
 FIXTURE = r'''
 #include "PasteTestEnvironmentImplementation.h"
 #import "AppController.h"
+#import "FlycutListPanel.h"
 @interface AppController (OwnershipTest)
 - (void)rememberFrontmostApplicationForPaste;
 - (void)cancelPendingPasteCompletion;
@@ -106,6 +107,9 @@ FIXTURE = r'''
 // clippings are plain text, so there is none.
 - (NSDictionary *)getRichDataFromStackPosition { return nil; }
 - (NSDictionary *)getRichDataFromIndex:(int)index { (void)index; return nil; }
+// The menu-bar list addresses its rows by clipping; this fixture lists one history clipping.
+- (int)indexOfClipping:(FlycutClipping *)clipping inList:(FlycutList)list { return (clipping && list == FlycutListHistory) ? 0 : -1; }
+- (bool)favoritesStoreIsSelected { return NO; }
 @end
 @interface OwnerController : AppController
 @property(retain) OwnerTarget *target;
@@ -176,7 +180,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
     c.otherAppFrontmostAfterActivation=[mode isEqual:@"focus-left-after-activation"];
     if (c.otherAppFrontmostAfterActivation) c.frontmostOverride=otherApp;
     NSInteger placed=-1;
-    if ([mode hasPrefix:@"copy-only"]) {
+    if ([mode isEqual:@"unsaved-list"]) {
+        // A row of the menu-bar list with "Menu selection pastes" on.
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"menuSelectionPastes"];
+        [(id<FlycutListControllerDelegate>)c listController:nil didChooseClipping:[op clippingAtStackPosition] inList:FlycutListHistory];
+    } else if ([mode hasPrefix:@"copy-only"]) {
         // Bezel copy-only action: the clipping goes to the clipboard and no paste follows.
         [c hitMainHotKey:nil];
         [c processBezelKeyDown:BezelKey(@"\x03", 8)];
@@ -278,6 +286,9 @@ class ClipboardOwnershipRegressionTests(unittest.TestCase):
     # unsaveable, and the selection was neither written nor pasted.
     def test_a_clipboard_that_cannot_be_saved_does_not_block_the_paste(self):
         run = self.check_mode('unsaved-paste')
+        self.assertEqual(run.stderr.count(UNSAVED_LOG), 1, run.stderr)
+    def test_a_list_row_pastes_over_a_clipboard_that_cannot_be_saved(self):
+        run = self.check_mode('unsaved-list')
         self.assertEqual(run.stderr.count(UNSAVED_LOG), 1, run.stderr)
     def test_text_beside_a_type_without_data_does_not_block_the_paste(self):
         self.check_mode('unsaved-beside-text')
