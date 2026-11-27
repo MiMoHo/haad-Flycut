@@ -918,6 +918,26 @@ int main(int argc, const char **argv) {
                    ink2[@"height"], clipRight, legacyInk[@"right"], legacyGap, titleEnd, trashStart]);
         }
 
+        // The one-line preview: a clipping whose text has several lines shows all of them in its
+        // row, joined by single spaces without the empty lines, cut after 40 characters; VoiceOver
+        // reads the same text. Row 8's clipping gets such a text through the real data path.
+        {
+            NSIndexSet *row8 = [NSIndexSet indexSetWithIndex:8], *column0 = [NSIndexSet indexSetWithIndex:0];
+            FlycutClipping *clipping = [(FlycutClipListRow *)[[[gController clipList] rows] objectAtIndex:8] clipping];
+            NSString *before = [[[clipping contents] retain] autorelease];
+            [clipping setContents:@"Hallo,\n\nAnna, das Treffen ist morgen.\r\n  Bis dann"];
+            [[gController tableView] reloadDataForRowIndexes:row8 columnIndexes:column0];
+            FlycutListEntryView *v = EntryView(8);
+            NSString *want = @"Hallo, Anna, das Treffen ist morgen. Bis\u2026";
+            Check([[[v titleField] stringValue] isEqualToString:want] && [[v accessibilityLabel] isEqualToString:want] &&
+                  [[[[v titleField] cell] accessibilityValue] isEqualToString:want],
+                  @"a clipping of several lines shows them joined by spaces in its row, also to VoiceOver",
+                  [NSString stringWithFormat:@"title \"%@\", label \"%@\", value \"%@\"", [[v titleField] stringValue], [v accessibilityLabel],
+                   [[[v titleField] cell] accessibilityValue]]);
+            [clipping setContents:before];
+            [[gController tableView] reloadDataForRowIndexes:row8 columnIndexes:column0];
+        }
+
         // In pixels (sight test of the v4 renders: "Das Auge ist nicht bündig, die Such-Lupe
         // oben nicht in der Spalte und auch die Sterne minimal links"): the drawn ink of the
         // stars (favorites filled, the highlighted row's outline) and of the search field's

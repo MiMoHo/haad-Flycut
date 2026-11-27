@@ -117,6 +117,11 @@ class MenuListPanelTests(unittest.TestCase):
         self.check("pixels at 2x: the trash's glyph ends 14 pt before the list's edge, also beside a classic scroll bar; "
                    "the title ends 4 pt before the trash")
 
+    # A clipping's preview shows all of its lines, each line break one space and empty
+    # lines left out, so clippings that start with the same greeting differ.
+    def test_a_row_shows_all_lines_of_its_clipping_joined_by_spaces(self) -> None:
+        self.check("a clipping of several lines shows them joined by spaces in its row, also to VoiceOver")
+
     # Sight test of the v4 renders: the stars and the search field's magnifier centred
     # between the native checkmark column's lines. Measured on the drawn ink, not on frames.
     def test_stars_are_centred_in_the_checkmark_column_in_pixels(self) -> None:
