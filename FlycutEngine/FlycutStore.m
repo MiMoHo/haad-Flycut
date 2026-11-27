@@ -485,7 +485,7 @@ static BOOL FlycutTextClippingMatches(FlycutClipping *clipping, NSString *conten
     if (nil != search && search.length > 0) {
         NSArray *words = FlycutSearchWords(search);
         BOOL alsoText = FlycutSearchCanMatchDroppedWhitespace(search);
-        subArray = [jcList copy];
+        subArray = [[jcList copy] autorelease];
         enumerator = [subArray objectEnumerator];
         int index = 0;
         while ( aClipping = [enumerator nextObject] ) {
@@ -535,7 +535,7 @@ static BOOL FlycutTextClippingMatches(FlycutClipping *clipping, NSString *conten
     if (nil != search && search.length > 0) {
         NSArray *words = FlycutSearchWords(search);
         BOOL alsoText = FlycutSearchCanMatchDroppedWhitespace(search);
-        subArray = [jcList copy];
+        subArray = [[jcList copy] autorelease];
         enumerator = [subArray objectEnumerator];
         int index = 0;
         while ( aClipping = [enumerator nextObject] ) {
