@@ -214,6 +214,7 @@ static NSArray *FCFakeSearchPath(NSSearchPathDirectory directory, NSSearchPathDo
     FCFakePasteboard *jcPasteboard;
     NSNumber *pbCount;
     NSNumber *pbBlockCount;
+    NSInteger pbDecidedGeneration;   // -pollPB: notes the generation it decided on
     FlycutOperator *flycutOperator;
     int menuUpdates;
     BOOL isMenuOpen;
@@ -243,6 +244,8 @@ static NSArray *FCFakeSearchPath(NSSearchPathDirectory directory, NSSearchPathDo
 
 @implementation FCAppHarness
 #include "AppControllerMethods.inc"
+// -pollPB: lets the plain-text hotkey follow the clipboard first; no hotkey in this harness.
+- (void)plainPasteClipboardMayHaveChanged:(NSInteger)generation { (void)generation; }
 - (bool)toggleMenuIconDisabled { Check(NO, "unexpected status item toggle"); return NO; }
 - (NSURL *)animatedGifURLFromPasteboard { Check(NO, "unexpected GIF URL lookup"); return nil; }
 - (void)downloadAndCaptureGIFFromURL:(NSURL *)url fromApp:(NSString *)appName withAppBundleURL:(NSString *)bundleURL {

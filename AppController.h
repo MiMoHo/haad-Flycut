@@ -30,7 +30,43 @@
 	SGHotKey					*mainHotKey;
 	IBOutlet SRRecorderControl	*mainRecorder;
 	SGHotKey					*searchHotKey;
+	// "Paste as plain text" (-updatePlainPasteHotKeyRegistration).
+	SGHotKey					*plainPasteHotKey;
+	// The key equivalents of the apps' menus, read for the plain-text hotkey
+	// (-frontmostApplicationDidChange:), and the app in front (nil: Flycut or none).
+	dispatch_queue_t			menuScanQueue;
+	NSMutableDictionary			*menuShortcutCache;
+	NSString					*frontmostMenuShortcutKey;
+	NSUInteger					menuScanGeneration;
+	NSRunningApplication		*frontmostMenuApplication;
+	// The menus of the app in front were asked for since its activation, and how many times
+	// they were asked for again after a read without an answer or cut short.
+	BOOL						frontmostMenusRequested;
+	NSUInteger					frontmostMenuRereads;
+	// Accessibility granted, as asked at the last activation.
+	BOOL						plainPasteAccessibilityTrusted;
+	// The keyboard focus of the app in front, followed while that app has its own menu
+	// command on the plain-text hotkey's keys (-followFrontmostFocus:): its AXObserver and
+	// application element, the process followed (or tried) since its activation, the reads.
+	CFTypeRef					focusObserver;
+	CFTypeRef					focusApplication;
+	pid_t						focusWatchProcess;
+	dispatch_queue_t			focusReadQueue;
+	NSUInteger					focusReadGeneration;
+	BOOL						focusReadInFlight;
+	BOOL						focusRereadWanted;
+	// What has the focus there, as last read: a FlycutFocusKind (FlycutFocusedText.h),
+	// unreadable until a read says otherwise.
+	NSInteger					frontmostFocusKind;
+	// The clipboard holds plain text alone, and text at all, as -pollPB: last saw it, and the
+	// clipboard generation it saw (-plainPasteClipboardMayHaveChanged:).
+	BOOL						clipboardHoldsPlainTextOnly;
+	BOOL						clipboardHoldsText;
+	BOOL						plainPasteClipboardChecked;
+	NSInteger					plainPasteClipboardGeneration;
 	SRRecorderControl			*searchRecorder;
+	// Built in code under the bezel's (-buildPlainPasteHotkeyRow).
+	SRRecorderControl			*plainPasteRecorder;
 	IBOutlet NSPanel			*prefsPanel;
 	IBOutlet NSTextView			*acknowledgementsView;
 	IBOutlet NSBox			  *appearancePanel;
@@ -103,6 +139,9 @@
     NSNumber *pbCount;
     //stores PasteboardCount for internal Flycut pasteboard actions so they don't trigger any events
     NSNumber *pbBlockCount;
+    // The last clipboard generation Flycut decided on: captured or skipped by a poll's filter,
+    // or ignored on purpose (launch: the clipboard found at start; resume: copies made while paused)
+    NSInteger pbDecidedGeneration;
     // Advanced whenever clipboard capture is paused or resumed; a capture commits only in the epoch it started in
     NSUInteger clipboardCaptureEpoch;
     //Preferences
@@ -126,6 +165,8 @@
 // Hotkey related
 -(void)hitMainHotKey:(SGHotKey *)hotKey;
 -(void)hitSearchHotKey:(SGHotKey *)hotKey;
+-(void)hitPlainPasteHotKey:(SGHotKey *)hotKey;
+-(void)updatePlainPasteHotKeyRegistration;
 -(IBAction)toggleSearchHotKey:(id)sender;
 
 // Search window related

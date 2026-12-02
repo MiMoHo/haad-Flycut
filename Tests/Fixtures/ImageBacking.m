@@ -424,6 +424,7 @@ static void FixtureBeep(void) { fixtureBeeps++; }
     FixturePasteboard *jcPasteboard;
     NSNumber *pbCount;
     NSNumber *pbBlockCount;
+    NSInteger pbDecidedGeneration;   // -pollPB: notes the generation it decided on
     FlycutOperator *flycutOperator;
     FixtureControl *searchBox;
     FixtureControl *searchWindowSearchField;
@@ -436,6 +437,8 @@ static void FixtureBeep(void) { fixtureBeeps++; }
 @end
 @implementation ImageHarness
 #include "AppControllerImageMethods.inc"
+// -pollPB: lets the plain-text hotkey follow the clipboard first; no hotkey in this harness.
+- (void)plainPasteClipboardMayHaveChanged:(NSInteger)generation { (void)generation; }
 - (void)performSelector:(SEL)selector withObject:(id)object afterDelay:(NSTimeInterval)delay {
     (void)object; (void)delay;
     [scheduled addObject:NSStringFromSelector(selector)];
